@@ -1,0 +1,52 @@
+name: Build WalkingFishingPRO v5.4.0 APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'WalkingFishingPRO-v5.4.0-source.zip'
+      - '.github/workflows/WalkingFishingPRO-v5.4.0-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract v5.4.0 source
+        run: unzip -q WalkingFishingPRO-v5.4.0-source.zip -d project
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Mark privacy draft for test build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('project/app/src/main/assets/web/index.html')
+          s=p.read_text().replace('__PLAY_DEVELOPER_NAME__','테스트판 · 운영자 미확정').replace('__PLAY_SUPPORT_EMAIL__','출시 전 확정').replace('<a class="btn wide" href="__PLAY_PRIVACY_URL__" target="_blank" rel="noopener">공개 개인정보 처리방침 ↗</a>','<p class="warning">테스트판 · 공개 개인정보 처리방침 준비 중</p>')
+          p.write_text(s)
+          PY
+      - name: Test local logic
+        working-directory: project
+        run: node --test tests/*.test.js
+      - name: Build debug APK
+        working-directory: project
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify APK
+        run: |
+          APK=project/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          cp "$APK" WalkingFishingPRO-v5.4.0-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WalkingFishingPRO-v5.4.0-APK
+          path: WalkingFishingPRO-v5.4.0-debug.apk
+          if-no-files-found: error
