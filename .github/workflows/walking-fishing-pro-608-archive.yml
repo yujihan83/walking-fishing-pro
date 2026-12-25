@@ -1,0 +1,85 @@
+name: WalkingFishing PRO 6.0.8 APK archive build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'WalkingFishingPRO-v6.0.8-source.zip'
+      - '.github/workflows/walking-fishing-pro-608-archive.yml'
+permissions:
+  contents: read
+concurrency:
+  group: walking-fishing-pro-608-archive-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and validate archived project
+        run: |
+          set -euo pipefail
+          test -f WalkingFishingPRO-v6.0.8-source.zip
+          mkdir -p "$RUNNER_TEMP/wfp608"
+          unzip -q WalkingFishingPRO-v6.0.8-source.zip -d "$RUNNER_TEMP/wfp608"
+          test -f "$RUNNER_TEMP/wfp608/app/build.gradle"
+          test -f "$RUNNER_TEMP/wfp608/settings.gradle"
+          grep -Fq "versionName '6.0.8'" "$RUNNER_TEMP/wfp608/app/build.gradle"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Regression tests
+        working-directory: ${{ runner.temp }}/wfp608
+        run: node --test tests/*.test.js
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Install required Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Build APK and unsigned AAB
+        working-directory: ${{ runner.temp }}/wfp608
+        run: gradle :app:assembleDebug :app:bundleRelease --no-daemon
+      - name: Verify APK signature, identity and web bundle
+        working-directory: ${{ runner.temp }}/wfp608
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/artifacts/WalkingFishingPRO-v6.0.8-debug.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "$GITHUB_WORKSPACE/artifacts/WalkingFishingPRO-v6.0.8-unsigned-release.aab"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$GITHUB_WORKSPACE/artifacts/WalkingFishingPRO-v6.0.8-debug.apk" | tee "$GITHUB_WORKSPACE/artifacts/signature.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$GITHUB_WORKSPACE/artifacts/WalkingFishingPRO-v6.0.8-debug.apk" > "$GITHUB_WORKSPACE/artifacts/apk-info.txt"
+          grep -F "package: name='kr.walkingfishing.pro' versionCode='608' versionName='6.0.8'" "$GITHUB_WORKSPACE/artifacts/apk-info.txt"
+          (cd app/src/main/assets/web && zip -qr "$GITHUB_WORKSPACE/artifacts/WalkingFishingPRO-v6.0.8-web.zip" .)
+          (cd "$GITHUB_WORKSPACE/artifacts" && sha256sum *.apk *.aab *.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WalkingFishingPRO-v6.0.8-build
+          path: artifacts/
+          if-no-files-found: error
+      - name: Enable emulator acceleration on hosted runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Android emulator installation and launch smoke test
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: bash "$RUNNER_TEMP/wfp608/ci/smoke.sh" "$GITHUB_WORKSPACE/artifacts/WalkingFishingPRO-v6.0.8-debug.apk"
+      - name: Preserve device test outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: WalkingFishingPRO-v6.0.8-emulator-logs
+          path: |
+            /tmp/start.txt
+            /tmp/walking-fishing-ui.xml
+            /tmp/android-errors.txt
+          if-no-files-found: warn
